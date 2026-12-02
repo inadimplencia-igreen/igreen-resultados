@@ -400,54 +400,6 @@ def normalizar_nome_operador(nome):
     nome = nome.encode("ascii", "ignore").decode("ascii").lower()
     return re.sub(r"\s+", " ", nome).strip()
 
-def importar_operadores_premiacao():
-    import hashlib
-
-    db = get_db()
-    existentes = {
-        normalizar_nome_operador(op.get("nome", ""))
-        for op in db.operadores.find({}, {"nome": 1})
-        if op.get("nome")
-    }
-    nomes = []
-    premiacoes = db.configuracoes.find(
-        {"_id": {"$regex": "^premiacao_"}},
-        {"dados.atendentes": 1},
-    )
-    for documento in premiacoes:
-        dados = documento.get("dados") or {}
-        for atendente in dados.get("atendentes") or []:
-            if isinstance(atendente, dict):
-                nome = str(atendente.get("name") or atendente.get("nome") or "").strip()
-                if nome:
-                    nomes.append(nome)
-
-    padrao = re.search(r"let atendentes=\[(.*?)\n\];", PREMIACAO_HTML, re.S)
-    if padrao:
-        nomes.extend(re.findall(r"\bname:'([^']+)'", padrao.group(1)))
-
-    importados = 0
-    for nome in nomes:
-        nome_norm = normalizar_nome_operador(nome)
-        if not nome_norm or nome_norm in existentes:
-            continue
-        oid = f"sem-{hashlib.sha1(nome_norm.encode('utf-8')).hexdigest()[:32]}"
-        resultado = db.operadores.update_one(
-            {"_id": oid},
-            {"$setOnInsert": {
-                "_id": oid,
-                "nome": nome,
-                "equipeId": None,
-                "pleno": False,
-                "criadoEm": datetime.now(),
-            }},
-            upsert=True,
-        )
-        if resultado.upserted_id:
-            importados += 1
-        existentes.add(nome_norm)
-    return importados
-
 def migrar_operadores():
     """Migra operadores para as novas equipes com base no nome. Roda uma vez."""
     import unicodedata
@@ -1012,11 +964,6 @@ def pagina_operadores():
     header_page("Operadores", "Gerencie os operadores da equipe")
 
     if u['role'] == 'admin':
-        importados = importar_operadores_premiacao()
-        if importados:
-            buscar_operadores.clear()
-            buscar_operadores_sem_equipe.clear()
-            st.success(f"{importados} colaboradores da premiação foram adicionados sem equipe. Nenhum cadastro existente foi alterado.")
         eq_opts = list(EQUIPES.keys())
         eq_labels = [f"Equipe {EQUIPES[e]['nome']}" for e in eq_opts]
         eq_sel = st.selectbox("Equipe:", eq_labels, key="op_eq_sel")

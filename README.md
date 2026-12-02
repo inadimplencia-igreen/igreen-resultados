@@ -72,5 +72,5 @@ Esse arquivo contém credenciais e não deve ser enviado ao GitHub.
 - ✅ Veloso vê tudo consolidado
 - ✅ Export Excel
 - ✅ MongoDB Atlas — dados nunca somem
-- ✅ Colaboradores da premiação são importados sem equipe e só entram em Premiação após o vínculo
+- ✅ Operadores sem equipe ficam pendentes até serem vinculados; somente operadores vinculados aparecem na Premiação
 - ✅ Tema escuro iGreen
