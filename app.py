@@ -13,20 +13,28 @@ _HTML_B64 = "PCFET0NUWVBFIGh0bWw+CjxodG1sIGxhbmc9InB0LUJSIj4KPGhlYWQ+CjxtZXRhIGN
 PREMIACAO_HTML = _b64.b64decode(_HTML_B64).decode("utf-8")
 PREMIACAO_HTML = PREMIACAO_HTML.replace(
     "function aplicarDados(d){",
-    """function sincronizarColaboradores(nomes){
-  (nomes||[]).forEach(nome=>{
-    const name=String(nome||'').trim();
-    if(!name||atendentes.some(a=>normNome(a.name)===normNome(name)))return;
-    atendentes.push({name,gestor:lideres[0]?.name||'',meta:'',rec:'',qual:'',faltas:''});
+    """function sincronizarColaboradores(colaboradores){
+  (colaboradores||[]).forEach(colaborador=>{
+    const name=String(colaborador.nome||'').trim();
+    if(!name)return;
+    const gestorNome=String(colaborador.gestor||'').trim();
+    const gestor=lideres.find(l=>normNome(l.name)===normNome(gestorNome));
+    const existente=atendentes.find(a=>normNome(a.name)===normNome(name));
+    if(existente){
+      const gestorAtual=lideres.find(l=>normNome(l.name)===normNome(existente.gestor));
+      if(gestor&&gestorAtual&&gestorAtual.diretoria)existente.gestor=gestor.name;
+      return;
+    }
+    atendentes.push({name,gestor:gestor?gestor.name:'',meta:'',rec:'',qual:'',faltas:''});
   });
 }
-function aplicarDados(d,nomes){"""
+function aplicarDados(d,colaboradores){"""
 ).replace(
     "  if(!d)return;",
     "  if(!d)d={};"
 ).replace(
     "  if(d.atendentes&&d.atendentes.length)atendentes=d.atendentes;",
-    "  if(d.atendentes&&d.atendentes.length)atendentes=d.atendentes;\n  sincronizarColaboradores(nomes);"
+    "  if(d.atendentes&&d.atendentes.length)atendentes=d.atendentes;\n  sincronizarColaboradores(colaboradores);"
 ).replace(
     "if(d)aplicarDados(d); else {buildTables();}",
     "aplicarDados(d,m.args&&m.args.colaboradores);"
@@ -1389,11 +1397,17 @@ def pagina_premiacao(ma):
     criterio = criterio_premiacao(ma)
     if criterio == "conversao":
         st.caption("📊 Critério deste mês: **conversão** (meta e conversão em %). Gestor = média da equipe.")
-    colaboradores = sorted({
-        str(op.get("nome", "")).strip()
-        for op in get_db().operadores.find({}, {"nome": 1})
-        if op.get("nome") and str(op.get("nome", "")).strip()
-    })
+    colaboradores = sorted(
+        [
+            {
+                "nome": str(op.get("nome", "")).strip(),
+                "gestor": EQUIPES.get(op.get("equipeId"), {}).get("nome", ""),
+            }
+            for op in get_db().operadores.find({}, {"nome": 1, "equipeId": 1})
+            if op.get("nome") and str(op.get("nome", "")).strip()
+        ],
+        key=lambda colaborador: colaborador["nome"].casefold(),
+    )
     res = premiacao_calc(
         dados=dados_salvos,
         medias=medias_mon,
