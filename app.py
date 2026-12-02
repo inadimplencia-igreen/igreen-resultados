@@ -13,18 +13,34 @@ _HTML_B64 = "PCFET0NUWVBFIGh0bWw+CjxodG1sIGxhbmc9InB0LUJSIj4KPGhlYWQ+CjxtZXRhIGN
 PREMIACAO_HTML = _b64.b64decode(_HTML_B64).decode("utf-8")
 PREMIACAO_HTML = PREMIACAO_HTML.replace(
     "function aplicarDados(d){",
-    """function sincronizarColaboradores(colaboradores){
+    """let atendentesSemGestor=[];
+function ehGestorResponsavel(nome){
+  if(!nome)return false;
+  const gestor=lideres.find(l=>normNome(l.name)===normNome(nome));
+  return !!gestor&&!gestor.diretoria;
+}
+function sincronizarColaboradores(colaboradores){
   (colaboradores||[]).forEach(colaborador=>{
     const name=String(colaborador.nome||'').trim();
     if(!name)return;
     const gestorNome=String(colaborador.gestor||'').trim();
-    const gestor=lideres.find(l=>normNome(l.name)===normNome(gestorNome));
-    const existente=atendentes.find(a=>normNome(a.name)===normNome(name));
+    const gestor=lideres.find(l=>!l.diretoria&&normNome(l.name)===normNome(gestorNome));
+    let existente=atendentes.find(a=>normNome(a.name)===normNome(name));
+    if(!existente){
+      const idx=atendentesSemGestor.findIndex(a=>normNome(a.name)===normNome(name));
+      if(idx>=0){
+        existente=atendentesSemGestor.splice(idx,1)[0];
+        if(gestor){existente.gestor=gestor.name;atendentes.push(existente);}
+        else atendentesSemGestor.push(existente);
+        return;
+      }
+    }
     if(existente){
       const gestorAtual=lideres.find(l=>normNome(l.name)===normNome(existente.gestor));
-      if(gestor&&gestorAtual&&gestorAtual.diretoria)existente.gestor=gestor.name;
+      if(gestor&&(!gestorAtual||gestorAtual.diretoria))existente.gestor=gestor.name;
       return;
     }
+    if(!gestor)return;
     atendentes.push({name,gestor:gestor?gestor.name:'',meta:'',rec:'',qual:'',faltas:''});
   });
 }
@@ -34,10 +50,28 @@ function aplicarDados(d,colaboradores){"""
     "  if(!d)d={};"
 ).replace(
     "  if(d.atendentes&&d.atendentes.length)atendentes=d.atendentes;",
-    "  if(d.atendentes&&d.atendentes.length)atendentes=d.atendentes;\n  sincronizarColaboradores(colaboradores);"
+    "  if(d.atendentes&&d.atendentes.length)atendentes=d.atendentes;\n  atendentesSemGestor=[];\n  sincronizarColaboradores(colaboradores);\n  const naoVinculados=atendentes.filter(a=>!ehGestorResponsavel(a.gestor));\n  atendentes=atendentes.filter(a=>ehGestorResponsavel(a.gestor));\n  atendentesSemGestor=atendentesSemGestor.concat(naoVinculados.filter(a=>!atendentesSemGestor.some(h=>normNome(h.name)===normNome(a.name))));"
 ).replace(
     "if(d)aplicarDados(d); else {buildTables();}",
     "aplicarDados(d,m.args&&m.args.colaboradores);"
+).replace(
+    "function salvarLocal(){",
+    "function todosAtendentes(){return atendentes.concat(atendentesSemGestor);}\nfunction salvarLocal(){"
+).replace(
+    "const dados={lideres,atendentes};",
+    "const dados={lideres,atendentes:todosAtendentes()};"
+).replace(
+    "JSON.stringify({lideres,atendentes})",
+    "JSON.stringify({lideres,atendentes:todosAtendentes()})"
+).replace(
+    "if(e.target.dataset.f==='gestor'){buildAtTable();updateResults();}",
+    """if(e.target.dataset.f==='gestor'){
+            if(!ehGestorResponsavel(atendentes[i].gestor))atendentesSemGestor.push(atendentes.splice(i,1)[0]);
+            buildAtTable();updateResults();salvarLocal();
+          }"""
+).replace(
+    "value:{lideres,atendentes,cfg,ts:Date.now()}",
+    "value:{lideres,atendentes:todosAtendentes(),cfg,ts:Date.now()}"
 )
 
 # Componente bidirecional da calculadora: o botão 💾 Salvar envia os dados direto pro Python
@@ -1404,7 +1438,7 @@ def pagina_premiacao(ma):
                 "gestor": EQUIPES.get(op.get("equipeId"), {}).get("nome", ""),
             }
             for op in get_db().operadores.find({}, {"nome": 1, "equipeId": 1})
-            if op.get("nome") and str(op.get("nome", "")).strip()
+            if op.get("equipeId") in EQUIPES and op.get("nome") and str(op.get("nome", "")).strip()
         ],
         key=lambda colaborador: colaborador["nome"].casefold(),
     )
