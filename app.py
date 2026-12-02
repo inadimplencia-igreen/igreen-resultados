@@ -50,7 +50,7 @@ function aplicarDados(d,colaboradores){"""
     "  if(!d)d={};"
 ).replace(
     "  if(d.atendentes&&d.atendentes.length)atendentes=d.atendentes;",
-    "  if(d.atendentes&&d.atendentes.length)atendentes=d.atendentes;\n  atendentesSemGestor=[];\n  sincronizarColaboradores(colaboradores);\n  const naoVinculados=atendentes.filter(a=>!ehGestorResponsavel(a.gestor));\n  atendentes=atendentes.filter(a=>ehGestorResponsavel(a.gestor));\n  atendentesSemGestor=atendentesSemGestor.concat(naoVinculados.filter(a=>!atendentesSemGestor.some(h=>normNome(h.name)===normNome(a.name))));"
+    "  if(d.atendentes&&d.atendentes.length)atendentes=d.atendentes;\n  atendentesSemGestor=[];\n  sincronizarColaboradores(colaboradores);\n  const vinculados=new Set((colaboradores||[]).map(c=>normNome(c.nome)));\n  const naoVinculados=atendentes.filter(a=>!ehGestorResponsavel(a.gestor)||!vinculados.has(normNome(a.name)));\n  atendentes=atendentes.filter(a=>ehGestorResponsavel(a.gestor)&&vinculados.has(normNome(a.name)));\n  atendentesSemGestor=atendentesSemGestor.concat(naoVinculados.filter(a=>!atendentesSemGestor.some(h=>normNome(h.name)===normNome(a.name))));"
 ).replace(
     "if(d)aplicarDados(d); else {buildTables();}",
     "aplicarDados(d,m.args&&m.args.colaboradores);"
@@ -378,6 +378,76 @@ def buscar_operadores(eq):
             unicos.append(op)
     return unicos
 
+@st.cache_data(ttl=3600)
+def buscar_operadores_sem_equipe():
+    ops = list(
+        get_db().operadores.find(
+            {"equipeId": {"$nin": list(EQUIPES.keys())}}
+        ).sort("nome", 1)
+    )
+    vistos = set()
+    unicos = []
+    for op in ops:
+        nome_norm = normalizar_nome_operador(op.get("nome", ""))
+        if nome_norm not in vistos:
+            vistos.add(nome_norm)
+            unicos.append(op)
+    return unicos
+
+def normalizar_nome_operador(nome):
+    import unicodedata
+    nome = unicodedata.normalize("NFKD", str(nome or ""))
+    nome = nome.encode("ascii", "ignore").decode("ascii").lower()
+    return re.sub(r"\s+", " ", nome).strip()
+
+def importar_operadores_premiacao():
+    import hashlib
+
+    db = get_db()
+    existentes = {
+        normalizar_nome_operador(op.get("nome", ""))
+        for op in db.operadores.find({}, {"nome": 1})
+        if op.get("nome")
+    }
+    nomes = []
+    premiacoes = db.configuracoes.find(
+        {"_id": {"$regex": "^premiacao_"}},
+        {"dados.atendentes": 1},
+    )
+    for documento in premiacoes:
+        dados = documento.get("dados") or {}
+        for atendente in dados.get("atendentes") or []:
+            if isinstance(atendente, dict):
+                nome = str(atendente.get("name") or atendente.get("nome") or "").strip()
+                if nome:
+                    nomes.append(nome)
+
+    padrao = re.search(r"let atendentes=\[(.*?)\n\];", PREMIACAO_HTML, re.S)
+    if padrao:
+        nomes.extend(re.findall(r"\bname:'([^']+)'", padrao.group(1)))
+
+    importados = 0
+    for nome in nomes:
+        nome_norm = normalizar_nome_operador(nome)
+        if not nome_norm or nome_norm in existentes:
+            continue
+        oid = f"sem-{hashlib.sha1(nome_norm.encode('utf-8')).hexdigest()[:32]}"
+        resultado = db.operadores.update_one(
+            {"_id": oid},
+            {"$setOnInsert": {
+                "_id": oid,
+                "nome": nome,
+                "equipeId": None,
+                "pleno": False,
+                "criadoEm": datetime.now(),
+            }},
+            upsert=True,
+        )
+        if resultado.upserted_id:
+            importados += 1
+        existentes.add(nome_norm)
+    return importados
+
 def migrar_operadores():
     """Migra operadores para as novas equipes com base no nome. Roda uma vez."""
     import unicodedata
@@ -406,7 +476,7 @@ def migrar_operadores():
                 eq_nova = OPERADORES_EQUIPE.get(combo)
                 if eq_nova:
                     break
-            if eq_nova and op.get('equipeId') != eq_nova:
+            if eq_nova and op.get('equipeId') and op.get('equipeId') != eq_nova:
                 db.operadores.update_one(
                     {"_id": op["_id"]},
                     {"$set": {"equipeId": eq_nova}}
@@ -419,10 +489,29 @@ def migrar_operadores():
 def salvar_operador(eq, nome, pleno=False):
     oid = re.sub(r'[^a-z0-9]', '-', nome.lower().strip())
     oid = re.sub(r'-+', '-', oid).strip('-')
-    oid = f"{eq[:3]}-{oid}"[:40]
+    prefixo = eq[:3] if eq else "sem"
+    oid = f"{prefixo}-{oid}"[:40]
+    if eq is None:
+        existente = next(
+            (
+                op for op in get_db().operadores.find({}, {"nome": 1})
+                if normalizar_nome_operador(op.get("nome", "")) == normalizar_nome_operador(nome)
+            ),
+            None,
+        )
+        if existente:
+            return existente["_id"]
     if not get_db().operadores.find_one({"_id": oid}):
         get_db().operadores.insert_one({"_id": oid, "equipeId": eq, "nome": nome, "pleno": pleno, "criadoEm": datetime.now()})
     return oid
+
+def associar_operador(oid, eq):
+    if eq not in EQUIPES:
+        raise ValueError("Equipe inválida.")
+    get_db().operadores.update_one({"_id": oid}, {"$set": {"equipeId": eq}})
+
+def desassociar_operador(oid):
+    get_db().operadores.update_one({"_id": oid}, {"$set": {"equipeId": None}})
 
 def atualizar_operador(oid, nome, pleno):
     get_db().operadores.update_one({"_id": oid}, {"$set": {"nome": nome, "pleno": pleno}})
@@ -923,6 +1012,11 @@ def pagina_operadores():
     header_page("Operadores", "Gerencie os operadores da equipe")
 
     if u['role'] == 'admin':
+        importados = importar_operadores_premiacao()
+        if importados:
+            buscar_operadores.clear()
+            buscar_operadores_sem_equipe.clear()
+            st.success(f"{importados} colaboradores da premiação foram adicionados sem equipe. Nenhum cadastro existente foi alterado.")
         eq_opts = list(EQUIPES.keys())
         eq_labels = [f"Equipe {EQUIPES[e]['nome']}" for e in eq_opts]
         eq_sel = st.selectbox("Equipe:", eq_labels, key="op_eq_sel")
@@ -931,35 +1025,91 @@ def pagina_operadores():
         eq = u.get('equipe')
 
     with st.expander("Cadastrar Novo Operador", expanded=False):
-        c1, c2, c3 = st.columns([3, 1, 1])
-        with c1: nn = st.text_input("Nome", placeholder="Nome completo", key="op_nome_input")
-        with c2: np_op = st.checkbox("Pleno", key="op_pleno_input")
-        with c3:
-            st.markdown("<div style='margin-top:28px'>", unsafe_allow_html=True)
-            if st.button("Cadastrar", use_container_width=True, key="op_add_btn"):
-                if nn.strip():
-                    salvar_operador(eq, nn.strip(), np_op)
-                    st.cache_data.clear()
-                    st.success(f"✅ {nn} cadastrado!")
-                    st.rerun()
-                else:
-                    st.error("Digite o nome.")
-            st.markdown("</div>", unsafe_allow_html=True)
+        sem_gestor = False
+        if u['role'] == 'admin':
+            c1, c2, c3, c4 = st.columns([3, 1, 1.5, 1])
+            with c1: nn = st.text_input("Nome", placeholder="Nome completo", key="op_nome_input")
+            with c2: np_op = st.checkbox("Pleno", key="op_pleno_input")
+            with c3: sem_gestor = st.checkbox("Sem gestor por enquanto", key="op_sem_gestor_input")
+            with c4:
+                st.markdown("<div style='margin-top:28px'>", unsafe_allow_html=True)
+                if st.button("Cadastrar", use_container_width=True, key="op_add_btn"):
+                    if nn.strip():
+                        salvar_operador(None if sem_gestor else eq, nn.strip(), np_op)
+                        st.cache_data.clear()
+                        st.success(f"✅ {nn} cadastrado!")
+                        st.rerun()
+                    else:
+                        st.error("Digite o nome.")
+                st.markdown("</div>", unsafe_allow_html=True)
+        else:
+            c1, c2, c3 = st.columns([3, 1, 1])
+            with c1: nn = st.text_input("Nome", placeholder="Nome completo", key="op_nome_input")
+            with c2: np_op = st.checkbox("Pleno", key="op_pleno_input")
+            with c3:
+                st.markdown("<div style='margin-top:28px'>", unsafe_allow_html=True)
+                if st.button("Cadastrar", use_container_width=True, key="op_add_btn"):
+                    if nn.strip():
+                        salvar_operador(eq, nn.strip(), np_op)
+                        st.cache_data.clear()
+                        st.success(f"✅ {nn} cadastrado!")
+                        st.rerun()
+                    else:
+                        st.error("Digite o nome.")
+                st.markdown("</div>", unsafe_allow_html=True)
 
     st.markdown("---")
     ops = buscar_operadores(eq)
     if not ops:
         st.info("Nenhum operador cadastrado.")
-        return
+    else:
+        for op in ops:
+            c1, c2, c3, c4, c5 = st.columns([3, 1, 1, 1, 1])
+            with c1: nn = st.text_input("n", value=op["nome"], label_visibility="collapsed", key=f"n_{op['_id']}")
+            with c2: np = st.checkbox("Pleno", value=op.get("pleno", False), key=f"p_{op['_id']}")
+            with c3:
+                if st.button("Salvar", key=f"s_{op['_id']}"): atualizar_operador(op["_id"], nn, np); st.cache_data.clear(); st.rerun()
+            with c4:
+                if u['role'] == 'admin':
+                    if st.button("Desvincular", key=f"u_{op['_id']}"):
+                        desassociar_operador(op["_id"])
+                        st.cache_data.clear()
+                        st.rerun()
+                elif st.button("Excluir", key=f"d_{op['_id']}"):
+                    excluir_operador(op["_id"])
+                    st.cache_data.clear()
+                    st.rerun()
+            with c5:
+                if u['role'] == 'admin' and st.button("Excluir", key=f"d_{op['_id']}"):
+                    excluir_operador(op["_id"])
+                    st.cache_data.clear()
+                    st.rerun()
 
-    for op in ops:
-        c1, c2, c3, c4 = st.columns([3, 1, 1, 1])
-        with c1: nn = st.text_input("n", value=op["nome"], label_visibility="collapsed", key=f"n_{op['_id']}")
-        with c2: np = st.checkbox("Pleno", value=op.get("pleno", False), key=f"p_{op['_id']}")
-        with c3:
-            if st.button("Salvar", key=f"s_{op['_id']}"): atualizar_operador(op["_id"], nn, np); st.cache_data.clear(); st.rerun()
-        with c4:
-            if st.button("Excluir", key=f"d_{op['_id']}"): excluir_operador(op["_id"]); st.cache_data.clear(); st.rerun()
+    if u['role'] == 'admin':
+        st.markdown("---")
+        st.markdown("### Sem equipe / gestor responsável")
+        pendentes = buscar_operadores_sem_equipe()
+        if not pendentes:
+            st.info("Nenhum colaborador sem equipe.")
+        for op in pendentes:
+            c1, c2, c3 = st.columns([3, 2, 1])
+            with c1:
+                st.text(op.get("nome", ""))
+            with c2:
+                eq_destino = st.selectbox(
+                    "Gestor responsável",
+                    [None] + list(EQUIPES.keys()),
+                    format_func=lambda equipe: "Selecione um gestor" if equipe is None else EQUIPES[equipe]["nome"],
+                    key=f"op_vinculo_{op['_id']}",
+                )
+            with c3:
+                if st.button("Vincular", key=f"op_vincular_{op['_id']}", use_container_width=True):
+                    if eq_destino is None:
+                        st.warning("Selecione um gestor responsável.")
+                    else:
+                        associar_operador(op["_id"], eq_destino)
+                        st.cache_data.clear()
+                        st.rerun()
 
 # ── MONITORIAS ───────────────────────────────────
 def pagina_monitorias(ma):

@@ -43,11 +43,15 @@ git push -u origin main
 
 ```toml
 [mongo]
+uri = "mongodb+srv://<USUARIO>:<SENHA>@<CLUSTER>.mongodb.net/?retryWrites=true&w=majority"
 db  = "igreen_resultados"
 ```
 
 7. Clique em **"Deploy!"**
 8. Aguarde ~2 minutos. Seu site estará online! 🎉
+
+Para executar localmente, salve os mesmos campos em `.streamlit/secrets.toml`.
+Esse arquivo contém credenciais e não deve ser enviado ao GitHub.
 
 ---
 
@@ -68,4 +72,5 @@ db  = "igreen_resultados"
 - ✅ Veloso vê tudo consolidado
 - ✅ Export Excel
 - ✅ MongoDB Atlas — dados nunca somem
+- ✅ Colaboradores da premiação são importados sem equipe e só entram em Premiação após o vínculo
 - ✅ Tema escuro iGreen
